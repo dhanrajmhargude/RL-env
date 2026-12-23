@@ -62,7 +62,7 @@ reward = w_position * position_accuracy
 **Requirements:** Python 3.10+ and a Google Gemini API key.
 
 ```bash
-git clone <YOUR_REPOSITORY_URL>
+git clone https://github.com/dhanrajmhargude/RL-env
 cd RL-Env
 
 python -m venv venv
@@ -82,7 +82,3 @@ Then run:
 ```bash
 python main.py
 ```
-
-This loads the dataset, runs rollouts, calculates rewards and prints the evaluation results and transcripts.
-
-> Keep your API key out of version control: add `.env`, `venv/`, `__pycache__/` and `*.pyc` to `.gitignore`.
