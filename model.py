@@ -1,19 +1,20 @@
-# 1. Imports
-import json
-import re
-import time
-import unicodedata
 
-from collections import defaultdict, deque
+# SCRAMBLE RL ENVIRONMENT — BUILT FROM SCRATCH
+# Dataset: kalomaze/unscramble-mix-it2
+# Model: Gemini 3.5 Flash-Lite
+# Framework: No Verifiers / No RL library
+
+# 1. IMPORTS
+import json               # NEEDED: parse dataset verification_info
 from google.colab import userdata
 from openai import OpenAI
-from datasets import load_dataset
-from datasets.utils.logging import disable_progress_bar
+import re                  # NEEDED: parse numbered text blocks
+import time                # NEEDED: control API request frequency
+import unicodedata         # NEEDED: normalize text
+from collections import defaultdict, deque
 
-disable_progress_bar()
 
-
-# 3. Initialize Gemini API
+# 3. INITIALIZE GOOGLE GEMINI API
 
 api_key = userdata.get("GOOGLE_API_KEY")
 
@@ -28,7 +29,22 @@ client = OpenAI(
 MODEL = "gemini-3.5-flash-lite"
 
 
-# 4. Load dataset
+# Quick sanity check (optional)
+
+# resp = client.chat.completions.create(
+#     model=MODEL,
+#     messages=[
+#         {"role": "user", "content": "Reply with exactly the word 'pong'."}
+#     ],
+#     max_tokens=10,
+# )
+#
+# print("Model said:", resp.choices[0].message.content.strip())
+
+
+# 4. LOAD DATASET
+
+from datasets import load_dataset
 
 DATASET_NAME = "kalomaze/unscramble-mix-it2"
 
@@ -37,8 +53,11 @@ dataset = load_dataset(
     split="train"
 )
 
+print(f"Dataset loaded: {len(dataset)} examples")
+print("Dataset columns:", dataset.column_names)
 
-# 5. Prepare problems
+
+# 5. PREPARE PROBLEMS
 
 PROBLEMS = []
 
@@ -58,22 +77,42 @@ for row in dataset:
         "difficulty": row["difficulty"],
     })
 
-# print(f"Prepared {len(PROBLEMS)} problems.")
+
+# print(f"\nPrepared {len(PROBLEMS)} Scramble problems.")
+
+# print("\nSample problems:")
+
+# for p in PROBLEMS[:5]:
+#     print(
+#         f"{p['id']} | "
+#         f"Task: {p['task_type']} | "
+#         f"Difficulty: {p['difficulty']}"
+#     )
 
 
-# 6. Rollout
+# 6. ROLLOUT
 
 def rollout(problem: dict, model: str = MODEL) -> str:
+    """
+    Ask the model to solve a Scramble problem.
+    Return the raw response text.
+    """
 
     system = (
         "You are an expert text-ordering assistant. "
-        "Rearrange scrambled text blocks into their most logical "
-        "and coherent order. "
+
+        "Your task is to rearrange scrambled text blocks "
+        "into their most logical and coherent order. "
+
         "The block numbers are FIXED position labels. "
-        "Do not change the numbers. Move the content between positions. "
+        "Do not change the numbers. "
+        "Move the content between positions. "
+
         "Do not delete, duplicate, invent, or rewrite blocks. "
         "Preserve the original block content. "
+
         "Follow all formatting instructions in the problem. "
+
         "Return only the final answer."
     )
 
@@ -84,19 +123,24 @@ def rollout(problem: dict, model: str = MODEL) -> str:
             {"role": "user", "content": problem["prompt"]},
         ],
         temperature=0.0,
-        max_tokens=2048,
+        max_tokens=4096,
     )
 
     return resp.choices[0].message.content or ""
 
 
-# 7. Answer parser
+# 7. ANSWER PARSER
 
 def parse_blocks(text: str) -> list:
+    """
+    Extract numbered text blocks from model output.
+    """
 
+    # Remove Markdown code fences
     text = re.sub(r"```[a-zA-Z0-9_-]*", "", text)
     text = text.replace("```", "")
 
+    # Remove output wrapper tags
     text = re.sub(
         r"</?unscrambled_text\s*>",
         "",
@@ -104,6 +148,7 @@ def parse_blocks(text: str) -> list:
         flags=re.IGNORECASE
     )
 
+    # Extract numbered blocks
     pattern = re.compile(
         r"^[ \t]*\*(\d+)\*[ \t]*:[ \t]*(.*?)(?=^[ \t]*\*\d+\*[ \t]*:|\Z)",
         re.MULTILINE | re.DOTALL
@@ -117,23 +162,31 @@ def parse_blocks(text: str) -> list:
         if content.strip()
     ]
 
+    # Position labels determine the final sequence
     blocks.sort(key=lambda x: x[0])
 
     return blocks
 
 
-# 8. Text normalization
+# 8. TEXT NORMALIZATION
 
 def normalize(text: str) -> str:
+    """
+    Normalize whitespace and Unicode for comparison.
+    """
 
     text = unicodedata.normalize("NFKC", text)
 
     return " ".join(text.split()).casefold()
 
 
-# 9. Rubric / Verifier
+# 9. RUBRIC / VERIFIER
 
 def rubric(generated_text: str, problem: dict) -> dict:
+    """
+    Verify the generated Scramble answer against ground truth.
+    Calculate partial reward and evaluation metrics.
+    """
 
     predicted = parse_blocks(generated_text)
     expected = parse_blocks(problem["ground_truth"])
@@ -145,11 +198,13 @@ def rubric(generated_text: str, problem: dict) -> dict:
 
     total_blocks = len(expected)
 
+    # Expected content at each position
     expected_by_label = {
         label: normalize(content)
         for label, content in expected
     }
 
+    # Predicted content at each position
     predicted_by_label = {}
 
     for label, content in predicted:
@@ -164,13 +219,17 @@ def rubric(generated_text: str, problem: dict) -> dict:
         label for label, _ in predicted
     ]
 
-    # Label validation
+    # --------------------------------------------------------
+    # A. LABEL VALIDATION
+    # --------------------------------------------------------
 
     labels_valid = (
         predicted_labels == expected_labels
     )
 
-    # Position accuracy
+    # --------------------------------------------------------
+    # B. POSITION ACCURACY
+    # --------------------------------------------------------
 
     correct_positions = sum(
         1
@@ -182,7 +241,9 @@ def rubric(generated_text: str, problem: dict) -> dict:
         correct_positions / total_blocks
     )
 
-    # Exact match
+    # --------------------------------------------------------
+    # C. EXACT MATCH
+    # --------------------------------------------------------
 
     exact_match = (
         labels_valid
@@ -190,7 +251,9 @@ def rubric(generated_text: str, problem: dict) -> dict:
         and len(predicted) == total_blocks
     )
 
-    # Coverage and precision
+    # --------------------------------------------------------
+    # D. CONTENT COVERAGE AND PRECISION
+    # --------------------------------------------------------
 
     expected_positions = defaultdict(deque)
 
@@ -217,7 +280,9 @@ def rubric(generated_text: str, problem: dict) -> dict:
         if predicted else 0.0
     )
 
-    # Pairwise accuracy
+    # --------------------------------------------------------
+    # E. PAIRWISE ORDERING ACCURACY
+    # --------------------------------------------------------
 
     correct_pairs = 0
     total_pairs = 0
@@ -240,13 +305,15 @@ def rubric(generated_text: str, problem: dict) -> dict:
     else:
         pairwise_accuracy = 0.0
 
-    # Reward calculation
+    # --------------------------------------------------------
+    # F. REWARD CALCULATION
+    # --------------------------------------------------------
 
     reward = (
-        0.60 * position_accuracy
-        + 0.21 * coverage
-        + 0.14 * precision
-        + 0.05 * pairwise_accuracy
+        0.55 * position_accuracy
+        + 0.25 * coverage
+        + 0.12 * precision
+        + 0.08 * pairwise_accuracy
     )
 
     return {
@@ -260,14 +327,20 @@ def rubric(generated_text: str, problem: dict) -> dict:
     }
 
 
-# 10. Evaluate
+# 10. EVALUATE
 
 def evaluate(
     problems: list,
     model: str = MODEL,
-    limit: int | None = 100,
+    limit: int | None = 50,
     delay_seconds: float = 1.0,
 ) -> dict:
+    """
+    Run rollout and rubric over selected Scramble problems.
+
+    limit=5 evaluates five problems.
+    limit=None evaluates the entire dataset.
+    """
 
     selected_problems = (
         problems if limit is None
@@ -282,13 +355,20 @@ def evaluate(
 
     for index, problem in enumerate(selected_problems):
 
+        print(
+            f"\n[{index + 1}/{len(selected_problems)}] "
+            f"Solving {problem['id']}..."
+        )
+
         try:
 
+            # Generate model response
             answer = rollout(
                 problem,
                 model=model
             )
 
+            # Verify generated answer
             score = rubric(
                 answer,
                 problem
@@ -298,14 +378,22 @@ def evaluate(
 
             error = None
 
+            print(
+                f"Reward: {score['reward']:.3f} | "
+                f"Exact Match: {score['exact_match']} | "
+                f"Position Accuracy: "
+                f"{score['position_accuracy']:.0%}"
+            )
+
         except Exception as e:
 
             answer = ""
+
             score = {}
 
             error = f"{type(e).__name__}: {e}"
 
-            # print(f"ERROR: {problem['id']} - {error}")
+            print(f"ERROR: {error}")
 
         transcripts.append({
             "problem_id": problem["id"],
@@ -314,14 +402,11 @@ def evaluate(
             "error": error,
         })
 
-        # print(
-        #     f"[{index + 1}/{len(selected_problems)}] "
-        #     f"Reward: {score.get('reward', 0):.3f}"
-        # )
-
+        # Avoid sending requests too rapidly
         if index < len(selected_problems) - 1:
             time.sleep(delay_seconds)
 
+    # Only successful API responses count toward metrics
     if not scores:
         raise RuntimeError(
             "No successful evaluations. Check API connection and model."
@@ -350,27 +435,39 @@ def evaluate(
     }
 
 
-# 11. Run Scramble environment
+# 11. RUN OUR SCRAMBLE ENVIRONMENT
 
-EVALUATION_LIMIT = 100
+print("\n" + "=" * 60)
+print("         SCRAMBLE RL ENVIRONMENT")
+print("=" * 60)
+
+print(f"Model: {MODEL}")
+print(f"Dataset: {DATASET_NAME}")
+print(f"Total available problems: {len(PROBLEMS)}")
+
+print("\nStarting evaluation on 50 problems...")
+print("-" * 60)
 
 result = evaluate(
     PROBLEMS,
     model=MODEL,
-    limit=EVALUATION_LIMIT,
+    limit=50,
     delay_seconds=1.0
 )
 
+print("\n" + "=" * 60)
+print("             EVALUATION RESULTS")
+print("=" * 60)
 
-# 12. Evaluation results
+print(
+    f"Mean Reward: "
+    f"{result['mean_reward']:.2%}"
+)
 
-print("\n===== SCRAMBLE EVALUATION RESULTS =====")
-
-print(f"Total Evaluated: {EVALUATION_LIMIT}")
-
-print(f"Mean Reward: {result['mean_reward']:.2%}")
-
-print(f"Exact Match Rate: {result['exact_match_rate']:.2%}")
+print(
+    f"Exact Match Rate: "
+    f"{result['exact_match_rate']:.2%}"
+)
 
 print(
     f"Mean Position Accuracy: "
@@ -388,15 +485,29 @@ print(
 )
 
 
-# 13. Transcript inspection (disabled)
+# 12. INSPECT GENERATED TRANSCRIPTS
+
+# print("\n" + "=" * 60)
+# print("             TRANSCRIPT INSPECTION")
+# print("=" * 60)
 
 # for transcript in result["transcripts"]:
-#
+
 #     print("\nProblem:", transcript["problem_id"])
-#     print("Generated Answer:", transcript["generated_answer"])
-#     print("Reward:", transcript.get("reward"))
-#     print("Exact Match:", transcript.get("exact_match"))
-#     print("Position Accuracy:", transcript.get("position_accuracy"))
-#     print("Coverage:", transcript.get("coverage"))
-#     print("Precision:", transcript.get("precision"))
-#     print("Pairwise Accuracy:", transcript.get("pairwise_accuracy"))
+
+#     if transcript["error"]:
+#         print("Error:", transcript["error"])
+#         continue
+
+#     print("\nGenerated Answer:")
+#     print(transcript["generated_answer"])
+
+#     print("\nReward:", transcript["reward"])
+#     print("Exact Match:", transcript["exact_match"])
+#     print("Position Accuracy:", transcript["position_accuracy"])
+#     print("Coverage:", transcript["coverage"])
+#     print("Precision:", transcript["precision"])
+#     print("Pairwise Accuracy:", transcript["pairwise_accuracy"])
+
+
+# END OF SCRAMBLE ENVIRONMENT V1
